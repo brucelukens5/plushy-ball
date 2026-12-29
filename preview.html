@@ -1,0 +1,375 @@
+<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover"><meta name="theme-color" content="#0b1424"><title>Plushy Ball preview</title><style>
+:root{color-scheme:dark}*{box-sizing:border-box}body{margin:0;background:#0b1424;color:#fff;font:17px -apple-system,system-ui,sans-serif;padding:env(safe-area-inset-top) 0 env(safe-area-inset-bottom)}
+#app{max-width:520px;margin:auto;padding:16px}p,small,label{color:#9fb0c8}small{margin-left:auto}
+button,input,select{font:inherit;color:#fff;background:#1a2942;border:1px solid #2d4163;border-radius:10px;min-height:50px;padding:10px 14px;margin:4px 0;width:100%;text-transform:capitalize}
+input{text-transform:none}button.main{background:#a3e635;color:#132000;font-weight:700}button:disabled{opacity:.4}.row{display:flex;align-items:center;justify-content:space-between;gap:8px}.row button{width:auto}
+.score{display:flex;gap:8px}.score div{flex:1;text-align:center;padding:10px;border-bottom:3px solid #2d4163}.score .up{border-color:#a3e635}.score b{display:block;font-size:44px}
+.field{position:relative;width:150px;height:100px;margin:auto}.field i{position:absolute;width:32px;height:32px;border:2px solid #9fb0c8;transform:rotate(45deg)}.field .on{background:#a3e635;border-color:#a3e635}.b0{right:8px;top:55px}.b1{left:59px;top:8px}.b2{left:8px;top:55px}
+.mid{text-align:center}.count{display:flex;justify-content:space-between;margin:12px 0}.pad{display:grid;grid-template-columns:1fr 1fr;gap:8px}.pad button{min-height:72px}
+.sheet{position:fixed;left:0;right:0;bottom:0;background:#121f36;border-top:2px solid #a3e635;padding:16px 16px calc(16px + env(safe-area-inset-bottom))}table{width:100%;border-collapse:collapse;margin:12px 0}td,th{padding:6px 2px;text-align:right}td:first-child,th:first-child{text-align:left}
+</style></head><body><main id="app"></main><script>(() => {
+  // engine.ts
+  var newBat = () => ({ pa: 0, ab: 0, h: 0, singles: 0, doubles: 0, triples: 0, hr: 0, r: 0, rbi: 0, bb: 0, so: 0 });
+  var newPitch = () => ({ outs: 0, r: 0, h: 0, bb: 0, so: 0 });
+  var BASES = { single: 1, double: 2, triple: 3, homeRun: 4 };
+  var battingSide = (s) => s.half === "top" ? "away" : "home";
+  var fieldingSide = (s) => s.half === "top" ? "home" : "away";
+  var batterId = (g, s) => g.lineup[battingSide(s)][s.next[battingSide(s)] % g.lineup[battingSide(s)].length];
+  function start(g) {
+    if (!Number.isInteger(g.innings) || g.innings < 1 || g.innings > 9) throw new Error("Innings must be 1-9");
+    if (!g.lineup.away.length || !g.lineup.home.length) throw new Error("Each team needs a batter");
+    return {
+      inning: 1,
+      half: "top",
+      balls: 0,
+      strikes: 0,
+      outs: 0,
+      bases: [null, null, null],
+      score: { away: 0, home: 0 },
+      next: { away: 0, home: 0 },
+      pitcher: { ...g.pitcher },
+      phase: "live",
+      batting: {},
+      pitching: {}
+    };
+  }
+  function apply(g, prev, e) {
+    const s = structuredClone(prev);
+    if (s.phase === "final") throw new Error("Game is over");
+    if (e.type === "endGame") {
+      s.phase = "final";
+      return s;
+    }
+    if (e.type === "pitcher") {
+      s.pitcher[e.side] = e.id;
+      return s;
+    }
+    if (e.type === "nextHalf") {
+      if (s.phase !== "switch") throw new Error("Half-inning is not over");
+      if (s.half === "bottom") s.inning++;
+      s.half = s.half === "top" ? "bottom" : "top";
+      Object.assign(s, { balls: 0, strikes: 0, outs: 0, bases: [null, null, null], phase: "live" });
+      return s;
+    }
+    if (s.phase !== "live") throw new Error("Start the next half-inning first");
+    const side = battingSide(s), batter = batterId(g, s), pid = s.pitcher[fieldingSide(s)];
+    const bat = (id) => s.batting[id] ??= newBat();
+    const pit = (id) => s.pitching[id] ??= newPitch();
+    const b = bat(batter), p = pit(pid), me = { batter, pitcher: pid };
+    const score = (r) => {
+      s.score[side]++;
+      bat(r.batter).r++;
+      pit(r.pitcher).r++;
+      b.rbi++;
+    };
+    const done2 = () => {
+      b.pa++;
+      s.next[side]++;
+      s.balls = s.strikes = 0;
+    };
+    const out = () => {
+      s.outs++;
+      p.outs++;
+      done2();
+    };
+    if (e.type === "foul") {
+      if (s.strikes < 2) s.strikes++;
+    } else if (e.type === "strike") {
+      if (++s.strikes === 3) {
+        b.ab++;
+        b.so++;
+        p.so++;
+        out();
+      }
+    } else if (e.type === "ball") {
+      if (++s.balls === 4) {
+        b.bb++;
+        p.bb++;
+        let moving = me;
+        for (let i = 0; i < 3 && moving; i++) {
+          const held = s.bases[i];
+          s.bases[i] = moving;
+          moving = held;
+        }
+        if (moving) score(moving);
+        done2();
+      }
+    } else if (e.type in BASES) {
+      const hit = e.type, n = BASES[hit];
+      b.ab++;
+      b.h++;
+      p.h++;
+      b[hit === "homeRun" ? "hr" : `${hit}s`]++;
+      const after = [null, null, null];
+      for (let i = 2; i >= 0; i--) {
+        const r = s.bases[i];
+        if (r) i + n >= 3 ? score(r) : after[i + n] = r;
+      }
+      n === 4 ? score(me) : after[n - 1] = me;
+      s.bases = after;
+      done2();
+    } else {
+      b.ab++;
+      out();
+    }
+    const last = s.inning >= g.innings, { home: home2, away } = s.score;
+    if (last && s.half === "bottom" && home2 > away) s.phase = "final";
+    else if (s.outs === 3) s.phase = last && (s.half === "top" ? home2 > away : home2 !== away) ? "final" : "switch";
+    return s;
+  }
+  var replay = (g, log) => log.reduce((s, e) => apply(g, s, e), start(g));
+  var undo = (log) => log.slice(0, -1);
+  var div = (a, b) => b ? a / b : null;
+  function battingRates(b) {
+    const avg = div(b.h, b.ab), obp = div(b.h + b.bb, b.ab + b.bb), slg = div(b.singles + 2 * b.doubles + 3 * b.triples + 4 * b.hr, b.ab);
+    return { avg, obp, slg, ops: obp === null ? null : obp + (slg ?? 0) };
+  }
+
+  // data.ts
+  var STORES = ["players", "teams", "leagues", "tournaments", "games"];
+  var VERSION = 1;
+  var done = (r) => new Promise((ok, no) => {
+    r.onsuccess = () => ok(r.result);
+    r.onerror = () => no(r.error);
+  });
+  var committed = (t) => new Promise((ok, no) => {
+    t.oncomplete = () => ok();
+    t.onabort = () => no(t.error);
+  });
+  function openDb(name2 = "plushy-ball") {
+    const r = indexedDB.open(name2, VERSION);
+    r.onupgradeneeded = () => STORES.forEach((s) => r.result.createObjectStore(s, { keyPath: "id" }));
+    return done(r);
+  }
+  async function load(db2) {
+    const t = db2.transaction(STORES);
+    const rows = await Promise.all(STORES.map((s) => done(t.objectStore(s).getAll())));
+    return Object.fromEntries(STORES.map((s, i) => [s, rows[i]]));
+  }
+  function saveGame(db2, g) {
+    const t = db2.transaction("games", "readwrite");
+    t.objectStore("games").put(g);
+    t.commit();
+    return committed(t);
+  }
+  function replaceAll(db2, d2) {
+    const t = db2.transaction(STORES, "readwrite"), result = committed(t);
+    try {
+      for (const s of STORES) {
+        const o = t.objectStore(s);
+        o.clear();
+        d2[s].forEach((x) => o.add(x));
+      }
+    } catch (e) {
+      result.catch(() => {
+      });
+      t.abort();
+      throw e;
+    }
+    return result;
+  }
+  var exportBackup = (d2) => JSON.stringify({ app: "plushy-ball", version: VERSION, data: d2 });
+  var need = (ok, why) => {
+    if (!ok) throw new Error(`Backup rejected: ${why}`);
+  };
+  function migrateLegacy(text) {
+    const old = JSON.parse(text);
+    need(Array.isArray(old?.teams) && Array.isArray(old?.games), "unreadable old data");
+    const players = [];
+    const teams = old.teams.map((t) => ({ id: t.id, name: t.name, playerIds: (t.roster ?? []).map((p) => {
+      players.push({ id: p.id, name: p.name, archived: false });
+      return p.id;
+    }) }));
+    const group = (x) => ({ id: x.id, name: x.name, teamIds: x.teamIds ?? [], leagueId: x.leagueId ?? null });
+    const games = old.games.map(({ history, ...g }) => ({
+      id: g.id,
+      home: g.home,
+      away: g.away,
+      log: [],
+      legacy: g,
+      status: g.status === "live" ? "inProgress" : "completed",
+      archived: g.status === "archived"
+    }));
+    return { players, teams, leagues: (old.leagues ?? []).map(group), tournaments: (old.tournaments ?? []).map(group), games };
+  }
+
+  // ui.ts
+  var db;
+  var d;
+  var view = "home";
+  var sel = "";
+  var sheet = "";
+  var draft = { away: "", home: "", innings: 4, order: {}, pitcher: {} };
+  var app = document.getElementById("app");
+  var esc = (s) => String(s ?? "").replace(/[&<>"]/g, (c) => `&#${c.charCodeAt(0)};`);
+  var team = (id) => d.teams.find((t) => t.id === id);
+  var name = (id) => esc(d.players.find((p) => p.id === id)?.name);
+  var game = () => d.games.find((g) => g.id === sel);
+  var btn = (a, label, cls = "") => `<button data-a="${a}" class="${cls}">${label}</button>`;
+  var options = (list, on) => list.map((x) => `<option value="${x.id}" ${x.id === on ? "selected" : ""}>${esc(x.name)}</option>`).join("");
+  var select = (f, label, body) => `<label>${label}<select data-f="${f}">${body}</select></label>`;
+  function home() {
+    return `<h1>Plushy Ball</h1><p>Preview. Games here are kept apart from your current app.</p>
+  ${d.games.filter((g) => g.setup && !g.archived).map((g) => btn(`open:${g.id}`, `${esc(team(g.home).name)} vs ${esc(team(g.away).name)}<small>${g.status === "completed" ? "Final" : "Resume"}</small>`, "row")).join("")}
+  ${btn("setup", "Start a game", "main")}<h2>Teams</h2>${d.teams.map((t) => btn(`team:${t.id}`, `${esc(t.name)}<small>${t.playerIds.length} players</small>`, "row")).join("")}
+  <input id="new" placeholder="New team name">${btn("addTeam", "Create team")}${btn("export", "Export backup")}`;
+  }
+  function teamPage() {
+    const t = team(sel);
+    return `${btn("home", "Home")}<h1>${esc(t.name)}</h1>${t.playerIds.map((p) => `<div class="row">${name(p)}</div>`).join("")}
+  <input id="new" placeholder="Player name">${btn("addPlayer", "Add player")}`;
+  }
+  function setup() {
+    const sides = ["away", "home"].map((side) => {
+      const id = draft[side], order = draft.order[id] ??= [...team(id).playerIds];
+      return `<h2>${side === "away" ? "Away (bats first)" : "Home"}</h2>${select(side, "Team", options(d.teams, id))}
+    ${order.map((p, i) => `<div class="row">${i + 1}. ${name(p)}${i ? btn(`up:${id}:${i}`, "Move up") : ""}</div>`).join("") || "<p>Add a player to this team first.</p>"}
+    ${select(`p:${id}`, "Starting pitcher", options(order.map((p) => d.players.find((x) => x.id === p)), draft.pitcher[id]))}`;
+    }).join("");
+    const ready = draft.away !== draft.home && team(draft.away).playerIds.length && team(draft.home).playerIds.length;
+    return `${btn("home", "Home")}<h1>New game</h1>${sides}${select("innings", "Innings", options([1, 2, 3, 4, 5, 6, 7, 8, 9].map((n) => ({ id: String(n), name: String(n) })), String(draft.innings)))}
+  ${draft.away === draft.home ? "<p>Choose two different teams.</p>" : ""}<button class="main" data-a="start" ${ready ? "" : "disabled"}>Play ball</button>`;
+  }
+  function live() {
+    const g = game(), s = replay(g.setup, g.log), side = battingSide(s);
+    const score = (x) => `<div class="${x === side ? "up" : ""}">${esc(team(g[x]).name)}<b>${s.score[x]}</b></div>`;
+    const board = `<div class="score">${score("away")}${score("home")}</div>`;
+    if (s.phase === "final" || g.status === "completed") {
+      const rows = Object.entries(s.batting).map(([p, b]) => `<tr><td>${name(p)}</td><td>${b.ab}</td><td>${b.h}</td><td>${b.r}</td><td>${b.rbi}</td><td>${battingRates(b).avg?.toFixed(3) ?? "-"}</td></tr>`).join("");
+      return `<h1>Final</h1>${board}<table><tr><th>Batter</th><th>AB</th><th>H</th><th>R</th><th>RBI</th><th>AVG</th></tr>${rows}</table>
+    ${g.status === "completed" ? btn("home", "Done", "main") : btn("save", "Save game log", "main") + btn("discard", "Don\u2019t save") + btn("undo", "Undo last play")}`;
+    }
+    if (s.phase === "switch") return `<h1>${s.half === "top" ? "Top" : "Bottom"} of ${s.inning} is over</h1>${board}<p>${esc(team(g[fieldingSide(s)]).name)} bats next.</p>
+    ${btn("ev:nextHalf", "Continue", "main")}${btn("undo", "Undo last play")}${btn("ev:endGame", "End game here")}`;
+    const dots = (label, n, max) => `<span>${label} ${"\u25CF".repeat(n)}${"\u25CB".repeat(max - n)}</span>`;
+    const sheets = {
+      play: btn("sheet:out", "Out") + btn("sheet:hit", "Base hit") + btn("sheet:", "Cancel"),
+      out: ["groundout", "popout", "lineout"].map((x) => btn(`ev:${x}`, x)).join("") + btn("sheet:play", "Back"),
+      hit: [["single", "Single"], ["double", "Double"], ["triple", "Triple"], ["homeRun", "Home run"]].map(([v, l]) => btn(`ev:${v}`, l)).join("") + btn("sheet:play", "Back"),
+      menu: btn("sheet:", "Return to game") + btn("home", "Exit game (saved)") + btn("end", "Game over") + btn("archive", "Archive game")
+    };
+    return `${btn("sheet:menu", "\u2630")}${board}<p class="mid">${s.half === "top" ? "Top" : "Bottom"} ${s.inning}</p>
+  <div class="field">${[0, 1, 2].map((i) => `<i class="b${i} ${s.bases[i] ? "on" : ""}"></i>`).join("")}</div>
+  <p class="mid">At bat <strong>${name(batterId(g.setup, s))}</strong><br>Pitching <strong>${name(s.pitcher[fieldingSide(s)])}</strong></p>
+  <div class="count">${dots("Balls", s.balls, 3)}${dots("Strikes", s.strikes, 2)}${dots("Outs", s.outs, 2)}</div>
+  <div class="pad">${btn("ev:ball", "Ball")}${btn("ev:strike", "Strike")}${btn("ev:foul", "Foul ball")}${btn("sheet:play", "Ball in play", "main")}</div>
+  ${g.log.length ? btn("undo", "Undo") : ""}${sheet ? `<div class="sheet">${sheets[sheet]}</div>` : ""}`;
+  }
+  var render = () => {
+    app.innerHTML = { home, team: teamPage, setup, live }[view]();
+  };
+  var persist = () => replaceAll(db, d);
+  async function play(g, log) {
+    g.log = log;
+    sheet = "";
+    const saved = saveGame(db, g);
+    render();
+    await saved;
+  }
+  app.onclick = async (e) => {
+    const el = e.target.closest("[data-a]");
+    if (!el) return;
+    const [a, x, i] = el.dataset.a.split(":");
+    const text = document.getElementById("new")?.value.trim();
+    if (a === "home") {
+      view = "home";
+      sheet = "";
+    }
+    if (a === "team") {
+      view = "team";
+      sel = x;
+    }
+    if (a === "open") {
+      view = "live";
+      sel = x;
+    }
+    if (a === "sheet") sheet = x;
+    if (a === "addTeam" && text) {
+      d.teams.push({ id: crypto.randomUUID(), name: text, playerIds: [] });
+      await persist();
+    }
+    if (a === "addPlayer" && text) {
+      const id = crypto.randomUUID();
+      d.players.push({ id, name: text, archived: false });
+      team(sel).playerIds.push(id);
+      await persist();
+    }
+    if (a === "setup") {
+      if (d.teams.length < 2) return alert("Create two teams first.");
+      draft = { ...draft, away: d.teams[0].id, home: d.teams[1].id, order: {} };
+      view = "setup";
+    }
+    if (a === "up") {
+      const o = draft.order[x], n = +i;
+      [o[n - 1], o[n]] = [o[n], o[n - 1]];
+    }
+    if (a === "start") {
+      const { away, home: h, order, pitcher, innings } = draft;
+      const g = {
+        id: crypto.randomUUID(),
+        away,
+        home: h,
+        status: "inProgress",
+        archived: false,
+        date: (/* @__PURE__ */ new Date()).toISOString(),
+        log: [],
+        setup: { innings, lineup: { away: order[away], home: order[h] }, pitcher: { away: pitcher[away] || order[away][0], home: pitcher[h] || order[h][0] } }
+      };
+      d.games.push(g);
+      sel = g.id;
+      view = "live";
+      await saveGame(db, g);
+    }
+    if (a === "ev") return play(game(), [...game().log, { type: x }]);
+    if (a === "undo") return play(game(), undo(game().log));
+    if (a === "end" && confirm("End this game now?")) {
+      const g = game();
+      apply(g.setup, replay(g.setup, g.log), { type: "endGame" });
+      return play(g, [...g.log, { type: "endGame" }]);
+    }
+    if (a === "save") {
+      game().status = "completed";
+      await saveGame(db, game());
+    }
+    if (a === "discard" && confirm("Permanently discard this game?")) {
+      d.games = d.games.filter((g) => g.id !== sel);
+      view = "home";
+      await persist();
+    }
+    if (a === "archive") {
+      game().archived = true;
+      view = "home";
+      sheet = "";
+      await saveGame(db, game());
+    }
+    if (a === "export") {
+      const link = document.createElement("a");
+      link.href = URL.createObjectURL(new Blob([exportBackup(d)], { type: "application/json" }));
+      link.download = "plushy-ball-backup.json";
+      link.click();
+    }
+    render();
+  };
+  app.onchange = (e) => {
+    const el = e.target, f = el.dataset.f;
+    if (!f) return;
+    if (f === "away" || f === "home") draft[f] = el.value;
+    else if (f === "innings") draft.innings = +el.value;
+    else draft.pitcher[f.slice(2)] = el.value;
+    render();
+  };
+  addEventListener("unhandledrejection", (e) => alert(`Not saved: ${e.reason}`));
+  (async () => {
+    db = await openDb("plushy-ball-preview");
+    d = await load(db);
+    const old = localStorage.getItem("pb-data");
+    if (!d.teams.length && old) {
+      d = migrateLegacy(old);
+      await persist();
+    }
+    render();
+  })().catch((e) => {
+    app.textContent = `Could not open saved data: ${e}`;
+  });
+})();
+</script></body></html>
